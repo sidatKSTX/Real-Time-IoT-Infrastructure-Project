@@ -1,0 +1,139 @@
+{
+  "Comment": "IoT Data Processing Pipeline with Step Functions",
+  "StartAt": "ValidateInput",
+  "States": {
+    "ValidateInput": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${validate_lambda_function_name}",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.validation",
+      "Next": "CheckValidation",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "ValidationFailed",
+          "ResultPath": "$.error"
+        }
+      ]
+    },
+    "CheckValidation": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.validation.Payload.isValid",
+          "BooleanEquals": true,
+          "Next": "ProcessData"
+        }
+      ],
+      "Default": "ValidationFailed"
+    },
+    "ProcessData": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "StoreToS3",
+          "States": {
+            "StoreToS3": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Parameters": {
+                "FunctionName": "${s3_lambda_function_name}",
+                "Payload.$": "$"
+              },
+              "ResultPath": "$.s3Result",
+              "End": true,
+              "Retry": [
+                {
+                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException"],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2.0
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Next": "S3Error",
+                  "ResultPath": "$.s3Error"
+                }
+              ]
+            },
+            "S3Error": {
+              "Type": "Fail",
+              "Cause": "Failed to store data to S3",
+              "Error": "S3StorageError"
+            }
+          }
+        },
+        {
+          "StartAt": "InsertToDatabase",
+          "States": {
+            "InsertToDatabase": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Parameters": {
+                "FunctionName": "${db_lambda_function_name}",
+                "Payload.$": "$"
+              },
+              "ResultPath": "$.dbResult",
+              "End": true,
+              "Retry": [
+                {
+                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException"],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2.0
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Next": "DatabaseError",
+                  "ResultPath": "$.dbError"
+                }
+              ]
+            },
+            "DatabaseError": {
+              "Type": "Fail",
+              "Cause": "Failed to insert data to database",
+              "Error": "DatabaseError"
+            }
+          }
+        }
+      ],
+      "Next": "ProcessingComplete",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "ProcessingFailed",
+          "ResultPath": "$.error"
+        }
+      ]
+    },
+    "ProcessingComplete": {
+      "Type": "Succeed",
+      "Comment": "Data successfully processed and stored"
+    },
+    "ValidationFailed": {
+      "Type": "Fail",
+      "Cause": "Input validation failed",
+      "Error": "ValidationError"
+    },
+    "ProcessingFailed": {
+      "Type": "Fail",
+      "Cause": "Data processing failed",
+      "Error": "ProcessingError"
+    }
+  }
+}
